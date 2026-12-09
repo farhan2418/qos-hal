@@ -15,6 +15,10 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+experiments = [
+    "matplotlib>=3.8",
+    "numpy",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
