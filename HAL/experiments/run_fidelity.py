@@ -1,14 +1,31 @@
 """
 T1: fidelity of the reconstructed Target.
 
-Four arms transpile the same circuits:
-  native         the provider's own Target (ground truth)
-  reconstructed  Target built by qos_hal from the daemon's JSON data
-  topology_only  as reconstructed, but with every error value removed
-                 (ablation: what does folding in calibration buy?)
-  native_reseed  the native Target again with a different transpiler
-                 seed (noise floor: how much do results move when
-                 nothing about the device information changes?)
+Eight arms transpile the same circuits:
+  native              the provider's own Target (ground truth)
+  reconstructed       Target built by qos_hal from the daemon's data
+                      (the system under test)
+  reconstructed_local the same extraction + build_target code run on the
+                      harness's own provider backend object, bypassing
+                      the daemon. Same data snapshot as native, so
+                      native vs this arm isolates representation loss
+  oracle_durations    reconstructed_local plus the native Target's
+                      durations and dt
+  oracle_control_flow reconstructed_local plus the native-only global
+                      operations (control flow such as if_else), no
+                      durations
+  oracle_full         durations plus every native-only operation: all the
+                      information the HAL does not carry. Should
+                      reproduce native; if it does not, something else is
+                      missing.
+                      (The oracle arms are harness-only. They measure what
+                      adding each piece to the reconstruction would buy.)
+  topology_only       as reconstructed, every error value removed
+                      (ablation: what does calibration buy?)
+  native_reseed       the native Target with a different transpiler seed
+                      (noise floor)
+Comparing reconstructed with reconstructed_local isolates the effect of
+the daemon path (a different data snapshot, caching, serialization).
 
 Every arm's output is scored against the NATIVE Target, so no arm is
 graded by its own error model. See experiments/README.md for how to run.
@@ -39,12 +56,22 @@ from qiskit import transpile
 
 from experiments.circuits import BenchmarkCircuit, build_suite
 from experiments.metrics import circuits_identical, compute_metrics, same_circuit_up_to_phase
+from experiments.target_tools import (
+    add_native_only_operations,
+    add_native_timing,
+    duration_coverage,
+    target_discrepancy,
+)
 from qos_hal.backend import CalibrationData
 from qos_hal.client import QosHalClient
 from qos_hal.target_builder import build_target
 
-ARMS = ("native", "reconstructed", "topology_only", "native_reseed")
-COMPARED_ARMS = ("reconstructed", "topology_only", "native_reseed")
+ARMS = (
+    "native", "reconstructed", "reconstructed_local",
+    "oracle_durations", "oracle_control_flow", "oracle_full",
+    "topology_only", "native_reseed",
+)
+COMPARED_ARMS = ARMS[1:]
 NOISE_FLOOR_SEED_OFFSET = 100_000  # native_reseed uses seed + this
 ROW_FIELDS = [
     "family", "n_qubits", "circuit_id", "opt_level", "seed", "arm",
@@ -88,14 +115,31 @@ def targets_equivalent(a, b) -> bool:
     return True
 
 
-def prepare_context(client: QosHalClient, native_target, native_timestamp, meta: dict) -> dict:
+def prepare_context(
+    client: QosHalClient, native_target, native_timestamp, local_topology, local_calibration, meta: dict
+) -> dict:
     """Fetch topology + calibration once through the client and build
-    the reconstructed and topology-only targets from that same snapshot."""
+    the daemon-path targets from that snapshot; build the local targets
+    from the harness's own provider backend (local_topology and
+    local_calibration come from the production extraction code run on
+    it, bypassing the daemon)."""
     topology = client.get_topology()
     calibration = client.get_calibration()
 
     reconstructed = build_target(topology, calibration)
     topology_only = build_target(topology, strip_calibration(calibration))
+    reconstructed_local = build_target(local_topology, local_calibration)
+    oracle_durations = add_native_timing(reconstructed_local, native_target)
+    oracle_control_flow, cf_added, cf_failed = add_native_only_operations(
+        reconstructed_local, native_target, only_global=True
+    )
+    oracle_full, full_added, full_failed = add_native_only_operations(
+        oracle_durations, native_target, only_global=False
+    )
+    meta["oracle_operations"] = {
+        "control_flow_added": cf_added, "control_flow_failed": cf_failed,
+        "full_added": full_added, "full_failed": full_failed,
+    }
 
     # The public client path must produce the same Target as the one
     # we score, otherwise we would be measuring something else.
@@ -106,6 +150,17 @@ def prepare_context(client: QosHalClient, native_target, native_timestamp, meta:
     meta["native_calibration_timestamp"] = str(native_timestamp)
     meta["daemon_calibration_timestamp"] = str(calibration.timestamp)
     meta["calibration_timestamps_match"] = str(native_timestamp) == str(calibration.timestamp)
+    meta["local_calibration_timestamp"] = str(local_calibration.timestamp)
+    meta["local_timestamp_matches_native"] = str(native_timestamp) == str(local_calibration.timestamp)
+    meta["target_discrepancy"] = {
+        "native_vs_reconstructed": target_discrepancy(native_target, reconstructed),
+        "native_vs_reconstructed_local": target_discrepancy(native_target, reconstructed_local),
+        "reconstructed_local_vs_reconstructed": target_discrepancy(reconstructed_local, reconstructed),
+    }
+    meta["duration_coverage"] = {
+        "native": duration_coverage(native_target),
+        "reconstructed": duration_coverage(reconstructed),
+    }
     meta["basis_gates_exposed"] = list(topology.basis_gates)
     meta["native_operation_names"] = sorted(native_target.operation_names)
     meta["native_ops_not_exposed"] = sorted(set(native_target.operation_names) - set(topology.basis_gates))
@@ -113,6 +168,8 @@ def prepare_context(client: QosHalClient, native_target, native_timestamp, meta:
     return {
         "targets": {
             "native": native_target, "reconstructed": reconstructed,
+            "reconstructed_local": reconstructed_local, "oracle_durations": oracle_durations,
+            "oracle_control_flow": oracle_control_flow, "oracle_full": oracle_full,
             "topology_only": topology_only, "native_reseed": native_target,
         },
         "native": native_target,
@@ -133,7 +190,17 @@ def context_ibm(args, meta: dict) -> dict:
         instance=os.environ["QOS_IBM_INSTANCE"],
     )
     provider_backend = service.backend(name)
-    ctx = prepare_context(client, provider_backend.target, provider_backend.properties().last_update_date, meta)
+
+    # The production extraction code, run directly on this harness's own
+    # provider backend object (no daemon, no cache, no JSON).
+    from qos_hal.ibm.ibm_backend import IBMBackend
+
+    local = IBMBackend()
+    local._service, local._backend = service, provider_backend
+    ctx = prepare_context(
+        client, provider_backend.target, provider_backend.properties().last_update_date,
+        local.get_topology(), local.get_calibration(), meta,
+    )
     client.close()
     return ctx
 
@@ -163,7 +230,10 @@ def context_simulated(args, meta: dict) -> dict:
             time.sleep(0.05)
     client.connect_backend()
 
-    ctx = prepare_context(client, backend._provider_backend.target, CALIBRATION_TIMESTAMP, meta)
+    ctx = prepare_context(
+        client, backend._provider_backend.target, CALIBRATION_TIMESTAMP,
+        backend.get_topology(), backend.get_calibration(), meta,
+    )
     client.close()
     server.stop()
     return ctx
@@ -285,9 +355,13 @@ def make_figures(summary: list[dict], out_dir: Path) -> list[Path]:
     ):
         fig, axes = plt.subplots(len(opts), 1, figsize=(max(8, 0.9 * len(ids)), 3.4 * len(opts)), squeeze=False)
         for ax, opt in zip(axes[:, 0], opts):
-            width = 0.27
-            arm_labels = (("reconstructed", "reconstructed"), ("topology_only", "topology only"),
-                          ("native_reseed", "native, new seed (noise floor)"))
+            arm_labels = (
+                ("reconstructed", "reconstructed (daemon)"), ("reconstructed_local", "reconstructed (same snapshot)"),
+                ("oracle_durations", "+ durations (oracle)"), ("oracle_control_flow", "+ control flow (oracle)"),
+                ("oracle_full", "+ everything (oracle)"), ("topology_only", "topology only"),
+                ("native_reseed", "native, new seed (noise floor)"),
+            )
+            width = 0.8 / len(arm_labels)
             for k, (arm, label) in enumerate(arm_labels):
                 med, lo, hi = [], [], []
                 for cid in ids:
@@ -296,13 +370,13 @@ def make_figures(summary: list[dict], out_dir: Path) -> list[Path]:
                     med.append(m)
                     lo.append(m - r[f"d_{metric}_ci_lo"] if r else 0)
                     hi.append(r[f"d_{metric}_ci_hi"] - m if r else 0)
-                xs = np.arange(len(ids)) + (k - 1) * width
+                xs = np.arange(len(ids)) + (k - (len(arm_labels) - 1) / 2) * width
                 ax.bar(xs, med, width, yerr=[lo, hi], capsize=2, label=label)
             ax.axhline(0, color="black", linewidth=0.8)
             ax.set_xticks(np.arange(len(ids)))
             ax.set_xticklabels(ids, rotation=45, ha="right")
             ax.set_title(f"optimization level {opt}")
-            ax.legend()
+            ax.legend(fontsize=7)
         fig.suptitle(title)
         fig.tight_layout()
         p = out_dir / fname
@@ -313,10 +387,10 @@ def make_figures(summary: list[dict], out_dir: Path) -> list[Path]:
 
 
 def print_summary(summary: list[dict]) -> None:
-    print(f"\n{'circuit':<12}{'opt':>4}  {'arm':<14}{'n':>3}  {'d2Q':>7}{'dDepth':>8}{'dlogESP':>10}  {'strict':>6}{'~same':>7}{'ISA ok':>8}")
+    print(f"\n{'circuit':<12}{'opt':>4}  {'arm':<20}{'n':>3}  {'d2Q':>7}{'dDepth':>8}{'dlogESP':>10}  {'strict':>6}{'~same':>7}{'ISA ok':>8}")
     for r in summary:
         print(
-            f"{r['circuit_id']:<12}{r['opt_level']:>4}  {r['arm']:<14}{r['n_paired']:>3}  "
+            f"{r['circuit_id']:<12}{r['opt_level']:>4}  {r['arm']:<20}{r['n_paired']:>3}  "
             f"{r['d_two_qubit_median']:>7.1f}{r['d_depth_median']:>8.1f}{r['d_log_esp_median']:>10.4f}  "
             f"{r['identical_fraction']:>6.0%}{r['same_up_to_phase_fraction']:>7.0%}{r['isa_valid_fraction']:>8.0%}"
         )
@@ -354,6 +428,9 @@ def main(argv=None) -> Path:
     if not meta["calibration_timestamps_match"]:
         print("WARNING: daemon and native calibration timestamps differ -- "
               "the daemon may be serving cached calibration (set QOS_CALIBRATION_TTL_SECONDS=0).")
+    if not meta["local_timestamp_matches_native"]:
+        print("WARNING: the harness's own backend object reports a different calibration timestamp "
+              "than the native Target source; reconstructed_local is not a same-snapshot control.")
     if not meta["client_get_target_matches"]:
         print("WARNING: client.get_target() differs from the Target scored in this run.")
 

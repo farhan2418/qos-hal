@@ -142,3 +142,103 @@ def test_simulated_end_to_end_run_writes_all_outputs(tmp_path):
     assert meta["failed_cases"] == 0
     # Control-flow instructions are filtered out before reaching the client.
     assert "if_else" in meta["native_ops_not_exposed"]
+    # Same-snapshot control: the harness's own backend object agrees with native.
+    assert meta["local_timestamp_matches_native"] is True
+    disc = meta["target_discrepancy"]
+    assert disc["native_vs_reconstructed"]["pairs_with_different_error"] == 0
+    assert disc["reconstructed_local_vs_reconstructed"]["pairs_with_different_error"] == 0
+    assert meta["duration_coverage"]["native"]["with_duration"] > 0
+    assert meta["duration_coverage"]["reconstructed"]["with_duration"] == 0
+    assert meta["oracle_operations"]["full_failed"] == []
+
+    # The completeness check: durations plus every native-only operation
+    # reproduce the native transpilation exactly. If this ever fails, the
+    # reconstruction is missing something the oracle arms do not cover.
+    import csv
+    with open(out / "summary.csv") as f:
+        rows = list(csv.DictReader(f))
+    full = [r for r in rows if r["arm"] == "oracle_full"]
+    assert full and all(float(r["identical_fraction"]) == 1.0 for r in full)
+    # The daemon path and the same-snapshot local path agree when snapshots match.
+    for r in (r for r in rows if r["arm"] == "reconstructed"):
+        local = next(x for x in rows if x["arm"] == "reconstructed_local" and x["circuit_id"] == r["circuit_id"]
+                     and x["opt_level"] == r["opt_level"])
+        assert r["d_log_esp_median"] == local["d_log_esp_median"]
+
+
+# ---- target_tools ---------------------------------------------------------
+
+from qiskit.circuit.controlflow import IfElseOp
+from experiments.target_tools import (
+    add_native_only_operations,
+    add_native_timing,
+    duration_coverage,
+    target_discrepancy,
+)
+
+
+def _target(error_cz=0.01, duration=None, with_if_else=False, dt=None):
+    t = Target(num_qubits=3, dt=dt)
+    t.add_instruction(SXGate(), {(q,): InstructionProperties(error=0.001, duration=duration) for q in range(3)})
+    t.add_instruction(CZGate(), {(0, 1): InstructionProperties(error=error_cz, duration=duration)})
+    if with_if_else:
+        t.add_instruction(IfElseOp, name="if_else")
+    return t
+
+
+def test_discrepancy_zero_for_identical_targets():
+    d = target_discrepancy(_target(), _target())
+    assert d["pairs_compared"] == 4
+    assert d["pairs_with_different_error"] == 0
+    assert d["max_abs_error_diff"] == 0.0
+
+
+def test_discrepancy_counts_and_sizes_differences():
+    d = target_discrepancy(_target(error_cz=0.01), _target(error_cz=0.03))
+    assert d["pairs_with_different_error"] == 1
+    assert d["max_abs_error_diff"] == pytest.approx(0.02)
+    assert d["by_operation"]["cz"]["differs"] == 1
+    assert d["by_operation"]["sx"]["differs"] == 0
+
+
+def test_discrepancy_lists_operations_only_on_one_side():
+    d = target_discrepancy(_target(with_if_else=True), _target())
+    assert d["operations_only_in_first"] == ["if_else"]
+
+
+def test_discrepancy_one_sided_missing_value_counts_as_difference():
+    a = Target(num_qubits=1)
+    a.add_instruction(SXGate(), {(0,): InstructionProperties(error=0.001)})
+    b = Target(num_qubits=1)
+    b.add_instruction(SXGate(), {(0,): InstructionProperties(error=None)})
+    d = target_discrepancy(a, b)
+    assert d["pairs_with_different_error"] == 1
+    assert d["pairs_where_one_side_has_no_value"] == 1
+
+
+def test_add_native_timing_copies_durations_dt_and_keeps_errors():
+    native = _target(duration=3.5e-8, dt=2e-10)
+    bare = _target(duration=None, dt=None)
+    out = add_native_timing(bare, native)
+    assert out["sx"][(0,)].duration == 3.5e-8
+    assert out["sx"][(0,)].error == pytest.approx(0.001)
+    assert out.dt == 2e-10
+    assert duration_coverage(bare)["with_duration"] == 0
+    assert duration_coverage(out)["with_duration"] == 4
+
+
+def test_add_native_only_operations_global_only_adds_control_flow():
+    native = _target(with_if_else=True)
+    bare = _target()
+    out, added, failed = add_native_only_operations(bare, native, only_global=True)
+    assert added == ["if_else"] and failed == []
+    assert "if_else" in out.operation_names
+    assert "if_else" not in bare.operation_names  # input not mutated
+
+
+def test_add_native_only_operations_reports_failures_instead_of_raising():
+    native = _target()
+    bare = Target(num_qubits=3)
+    bare.add_instruction(SXGate(), {(q,): InstructionProperties() for q in range(3)})
+    out, added, failed = add_native_only_operations(bare, native, only_global=False)
+    assert "cz" in added and failed == []
