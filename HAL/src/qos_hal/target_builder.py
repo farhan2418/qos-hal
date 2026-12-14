@@ -33,6 +33,7 @@ from qiskit.circuit.library.standard_gates import get_standard_gate_name_mapping
 from qiskit.transpiler import InstructionProperties, QubitProperties, Target
 
 from qos_hal.backend import CalibrationData, Topology
+from qos_hal.control_flow import CONTROL_FLOW_CLASSES
 
 # Same canonical name->Gate registry IBMBackend.get_topology() already
 # filters basis_gates against (see ibm_backend.py's
@@ -72,6 +73,7 @@ def build_target(topology: Topology, calibration: CalibrationData) -> Target:
     """
     target = Target(
         num_qubits=topology.num_qubits,
+        dt=topology.dt,
         qubit_properties=[
             QubitProperties(
                 t1=_nan_to_none(calibration.t1_seconds.get(q, float("nan"))),
@@ -95,6 +97,7 @@ def build_target(topology: Topology, calibration: CalibrationData) -> Target:
         if num_qubits == 1:
             props = {}
             for q in range(topology.num_qubits):
+                duration = _nan_to_none(calibration.gate_durations.get(f"{name}_{q}", float("nan")))
                 if name == "measure":
                     # Dedicated, guaranteed-complete data source (see
                     # CalibrationData's docstring) -- preferred over
@@ -104,17 +107,25 @@ def build_target(topology: Topology, calibration: CalibrationData) -> Target:
                     error = calibration.readout_errors.get(q, float("nan"))
                 else:
                     error = calibration.gate_errors.get(f"{name}_{q}", float("nan"))
-                props[(q,)] = InstructionProperties(error=_nan_to_none(error))
+                props[(q,)] = InstructionProperties(error=_nan_to_none(error), duration=duration)
             target.add_instruction(gate, props)
         elif num_qubits == 2:
             props = {}
             for q1, q2 in topology.coupling_map:
                 error = calibration.gate_errors.get(f"{name}_{q1}_{q2}", float("nan"))
-                props[(q1, q2)] = InstructionProperties(error=_nan_to_none(error))
+                duration = _nan_to_none(calibration.gate_durations.get(f"{name}_{q1}_{q2}", float("nan")))
+                props[(q1, q2)] = InstructionProperties(error=_nan_to_none(error), duration=duration)
             target.add_instruction(gate, props)
         else:
             # e.g. global_phase -- a 0-qubit "instruction" with no
             # per-qubit properties to attach.
             target.add_instruction(gate, {None: InstructionProperties()})
+
+    # Control-flow operations are global, registered by class. An unknown
+    # name (a future backend, an older client) is skipped, not fatal.
+    for name in topology.control_flow_operations:
+        op_class = CONTROL_FLOW_CLASSES.get(name)
+        if op_class is not None:
+            target.add_instruction(op_class, None, name=name)
 
     return target

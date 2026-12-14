@@ -210,6 +210,9 @@ def _topology_from_dict(data: dict) -> Topology:
         basis_gates=data["basis_gates"],
         simulator=data["simulator"],
         fully_connected=data["fully_connected"],
+        # .get(): tolerate a daemon that predates these fields.
+        dt=data.get("dt"),
+        control_flow_operations=data.get("control_flow_operations", []),
     )
 
 
@@ -221,6 +224,7 @@ def _calibration_from_dict(data: dict) -> CalibrationData:
         readout_errors=_int_keyed(data["readout_errors"]),
         t1_seconds=_int_keyed(data["t1_seconds"]),
         t2_seconds=_int_keyed(data["t2_seconds"]),
+        gate_durations=data.get("gate_durations", {}),
     )
 
 

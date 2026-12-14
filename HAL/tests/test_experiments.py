@@ -140,15 +140,20 @@ def test_simulated_end_to_end_run_writes_all_outputs(tmp_path):
     assert meta["client_get_target_matches"] is True
     assert meta["calibration_timestamps_match"] is True
     assert meta["failed_cases"] == 0
-    # Control-flow instructions are filtered out before reaching the client.
-    assert "if_else" in meta["native_ops_not_exposed"]
+    # Control flow is reported separately from basis gates, not dropped.
+    assert "if_else" not in meta["basis_gates_exposed"]
     # Same-snapshot control: the harness's own backend object agrees with native.
     assert meta["local_timestamp_matches_native"] is True
     disc = meta["target_discrepancy"]
     assert disc["native_vs_reconstructed"]["pairs_with_different_error"] == 0
     assert disc["reconstructed_local_vs_reconstructed"]["pairs_with_different_error"] == 0
-    assert meta["duration_coverage"]["native"]["with_duration"] > 0
-    assert meta["duration_coverage"]["reconstructed"]["with_duration"] == 0
+    # The reconstruction now carries durations, dt and control flow, so
+    # nothing the native Target has is missing from it.
+    assert meta["duration_coverage"]["reconstructed"]["with_duration"] == meta["duration_coverage"]["native"]["with_duration"]
+    assert meta["duration_coverage"]["reconstructed"]["dt"] == meta["duration_coverage"]["native"]["dt"]
+    assert disc["native_vs_reconstructed"]["pairs_with_different_duration"] == 0
+    assert "if_else" in meta["control_flow_exposed"]
+    assert meta["native_ops_not_exposed"] == []
     assert meta["oracle_operations"]["full_failed"] == []
 
     # The completeness check: durations plus every native-only operation
@@ -159,6 +164,10 @@ def test_simulated_end_to_end_run_writes_all_outputs(tmp_path):
         rows = list(csv.DictReader(f))
     full = [r for r in rows if r["arm"] == "oracle_full"]
     assert full and all(float(r["identical_fraction"]) == 1.0 for r in full)
+    # The point of carrying durations and control flow: on the simulated
+    # device the reconstructed Target now reproduces native exactly.
+    rec = [r for r in rows if r["arm"] == "reconstructed"]
+    assert rec and all(float(r["identical_fraction"]) == 1.0 for r in rec)
     # The daemon path and the same-snapshot local path agree when snapshots match.
     for r in (r for r in rows if r["arm"] == "reconstructed"):
         local = next(x for x in rows if x["arm"] == "reconstructed_local" and x["circuit_id"] == r["circuit_id"]

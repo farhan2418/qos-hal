@@ -15,7 +15,17 @@ for the full rationale):
 | `native_reseed` | native again with a different transpiler seed (noise floor) |
 
 The oracle arms are harness-only: they measure what adding each missing piece
-to the reconstruction would buy, before any library change is made.
+to the reconstruction would buy.
+
+**Since commit "carry durations and control flow", the reconstruction itself
+includes durations, dt and control-flow operations.** That makes
+`oracle_durations` and `oracle_control_flow` identical to `reconstructed_local`
+by construction, and leaves `oracle_full` as the one informative oracle: it adds
+only the vendor-specific operations the HAL deliberately does not carry
+(`xslow`, `measure_2`, ...). If `reconstructed` equals `native` and `oracle_full`
+adds nothing, those operations do not matter. Results from before that commit
+are the "before" half of a before/after comparison; pin the same `--backend`
+for both runs.
 `meta.json` also carries a `target_discrepancy` report that compares the error
 values of the three Targets directly (no transpile needed).
 

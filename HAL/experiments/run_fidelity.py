@@ -96,6 +96,7 @@ def strip_calibration(cal: CalibrationData) -> CalibrationData:
         readout_errors={q: nan for q in cal.readout_errors},
         t1_seconds={q: nan for q in cal.t1_seconds},
         t2_seconds={q: nan for q in cal.t2_seconds},
+        gate_durations=cal.gate_durations,  # the ablation removes quality data only
     )
 
 
@@ -163,7 +164,10 @@ def prepare_context(
     }
     meta["basis_gates_exposed"] = list(topology.basis_gates)
     meta["native_operation_names"] = sorted(native_target.operation_names)
-    meta["native_ops_not_exposed"] = sorted(set(native_target.operation_names) - set(topology.basis_gates))
+    meta["control_flow_exposed"] = list(topology.control_flow_operations)
+    meta["native_ops_not_exposed"] = sorted(
+        set(native_target.operation_names) - set(topology.basis_gates) - set(topology.control_flow_operations)
+    )
 
     return {
         "targets": {

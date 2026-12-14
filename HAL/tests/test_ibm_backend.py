@@ -10,6 +10,8 @@ basis_gates= argument — see the module-level comment in ibm_backend.py
 for the full "basis_gates vs target" design history this resolves.
 """
 
+import pytest
+
 from qos_hal.ibm.ibm_backend import _filter_translatable_gates
 
 
@@ -56,3 +58,55 @@ def test_empty_input():
 
 def test_all_filtered_out():
     assert _filter_translatable_gates(["if_else", "while_loop"]) == []
+
+
+# ---- control flow, dt and durations (real extraction code, simulated device) ----
+
+import math
+
+from experiments.simulated import SimulatedIBMBackend
+from qos_hal.control_flow import CONTROL_FLOW_CLASSES
+
+
+def _connected_simulated():
+    backend = SimulatedIBMBackend()
+    backend.connect()
+    return backend
+
+
+def test_topology_reports_control_flow_and_dt_but_keeps_them_out_of_basis_gates():
+    backend = _connected_simulated()
+    topo = backend.get_topology()
+    assert "if_else" in topo.control_flow_operations
+    assert topo.control_flow_operations == sorted(topo.control_flow_operations)
+    assert not set(topo.control_flow_operations) & set(topo.basis_gates)
+    assert topo.dt == backend._provider_backend.target.dt
+
+
+def test_calibration_durations_mirror_gate_error_keys():
+    backend = _connected_simulated()
+    cal = backend.get_calibration()
+    assert set(cal.gate_durations) == set(cal.gate_errors)
+    target = backend._provider_backend.target
+    qargs = next(iter(target["cz"]))  # a real edge of this device's coupling map
+    key = "cz_" + "_".join(map(str, qargs))
+    assert cal.gate_durations[key] == pytest.approx(target["cz"][qargs].duration)
+
+
+def test_calibration_missing_duration_is_nan_not_omitted():
+    backend = _connected_simulated()
+    cal = backend.get_calibration()
+    missing = [k for k, v in cal.gate_durations.items() if math.isnan(v)]
+    # The simulated device has operations without a duration (same as real
+    # hardware, where about 7% of pairs have none); they must stay present.
+    assert missing, "expected at least one operation without a duration"
+
+
+def test_control_flow_table_matches_the_classes_a_real_target_registers():
+    """CONTROL_FLOW_CLASSES must agree with what Qiskit itself registers, or
+    the client would rebuild a different Target than the backend reported."""
+    target = _connected_simulated()._provider_backend.target
+    for name in target.operation_names:
+        op = target.operation_from_name(name)
+        if isinstance(op, type):
+            assert CONTROL_FLOW_CLASSES.get(name) is op, name

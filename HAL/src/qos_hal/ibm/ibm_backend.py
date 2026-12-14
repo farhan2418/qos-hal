@@ -12,6 +12,7 @@ from qiskit.circuit.library.standard_gates import get_standard_gate_name_mapping
 from qiskit_ibm_runtime import QiskitRuntimeService
 from qiskit_ibm_runtime import SamplerV2 as Sampler
 
+from qos_hal.control_flow import CONTROL_FLOW_CLASSES
 from qos_hal.backend import (
     Backend,
     BackendConnectionError,
@@ -42,6 +43,19 @@ QOS_IBM_INSTANCE_ENV = "QOS_IBM_INSTANCE"
 # only" option from the three originally raised, not the "expose target
 # directly" option -- keeps the wire protocol JSON-only.
 _TRANSLATABLE_GATE_NAMES = frozenset(get_standard_gate_name_mapping().keys())
+
+
+def _control_flow_names(target) -> list[str]:
+    """Global control-flow operations on a Target (see control_flow.py).
+
+    Only names registered by class count; an operation that merely shares
+    a name with one but carries per-qubit properties is left alone.
+    """
+    return sorted(
+        name
+        for name in target.operation_names
+        if name in CONTROL_FLOW_CLASSES and isinstance(target.operation_from_name(name), type)
+    )
 
 
 def _filter_translatable_gates(operation_names: list[str]) -> list[str]:
@@ -142,6 +156,8 @@ class IBMBackend(Backend):
             basis_gates=basis_gates,
             simulator=self._backend.configuration().simulator,
             fully_connected=fully_connected,
+            dt=target.dt,
+            control_flow_operations=_control_flow_names(target),
         )
 
     def get_calibration(self) -> CalibrationData:
@@ -150,6 +166,7 @@ class IBMBackend(Backend):
         properties = self._backend.properties()
 
         gate_errors: dict[str, float] = {}
+        gate_durations: dict[str, float] = {}
         for gate_name, qargs_dict in target.items():
             for qargs, props in qargs_dict.items():
                 if qargs is None:
@@ -162,6 +179,11 @@ class IBMBackend(Backend):
                 gate_errors[key] = (
                     props.error
                     if props is not None and props.error is not None
+                    else float("nan")
+                )
+                gate_durations[key] = (
+                    props.duration
+                    if props is not None and props.duration is not None
                     else float("nan")
                 )
 
@@ -184,6 +206,7 @@ class IBMBackend(Backend):
             readout_errors=readout_errors,
             t1_seconds=t1_seconds,
             t2_seconds=t2_seconds,
+            gate_durations=gate_durations,
         )
 
     def list_available_backends(self) -> list[str]:

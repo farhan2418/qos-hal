@@ -65,6 +65,15 @@ class Topology:
     fully_connected: bool = False  # True if coupling_map was synthesized
                                      # (backend reported no coupling map),
                                      # not read directly from the backend
+    dt: float | None = None        # device timestep in seconds; None if the
+                                     # backend does not report one
+    control_flow_operations: list[str] = field(default_factory=list)
+                                     # global control-flow operations the
+                                     # backend supports, e.g. ["if_else"].
+                                     # Not part of basis_gates (they cannot
+                                     # be translated to), but a Target built
+                                     # without them behaves differently in
+                                     # the transpiler; see control_flow.py
 
 
 @dataclass(frozen=True)
@@ -88,6 +97,11 @@ class CalibrationData:
     readout_errors: dict[int, float]    # per-qubit readout error
     t1_seconds: dict[int, float]        # per-qubit T1
     t2_seconds: dict[int, float]        # per-qubit T2
+    gate_durations: dict[str, float] = field(default_factory=dict)
+    # Same keys as gate_errors (e.g. "cx_0_1"), in seconds. NaN when the
+    # backend reports no duration for that operation. The transpiler uses
+    # durations when choosing layouts, so a Target without them can pick
+    # different (equally sized, differently placed) circuits.
 
 
 @dataclass(frozen=True)

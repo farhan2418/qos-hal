@@ -44,6 +44,7 @@ class FakeBackend(Backend):
         return Topology(
             backend_name="fake", num_qubits=3, coupling_map=[(0, 1), (1, 2)],
             basis_gates=["rz", "sx", "x", "cx"],
+            dt=2.2e-10, control_flow_operations=["if_else"],
         )
 
     def get_calibration(self):
@@ -54,6 +55,7 @@ class FakeBackend(Backend):
             readout_errors={0: 0.02, 1: float("nan"), 2: 0.03},
             t1_seconds={0: 100e-6, 1: 95e-6, 2: 110e-6},
             t2_seconds={0: 80e-6, 1: 75e-6, 2: 90e-6},
+            gate_durations={"cx_0_1": 4.0e-7, "sx_0": float("nan")},
         )
 
     def list_available_backends(self):

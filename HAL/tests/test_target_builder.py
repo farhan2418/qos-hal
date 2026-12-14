@@ -147,3 +147,60 @@ def test_real_transpile_call_succeeds_against_the_built_target(topology, calibra
     transpiled = transpile(qc, target=target, optimization_level=1)
     used_names = set(transpiled.count_ops().keys())
     assert used_names <= {"rz", "sx", "x", "cx", "measure", "reset"}
+
+
+# ---- durations, dt and control flow ----------------------------------------
+
+def test_durations_flow_into_instruction_properties(topology, calibration):
+    cal = CalibrationData(
+        backend_name=calibration.backend_name, timestamp=calibration.timestamp,
+        gate_errors=calibration.gate_errors, readout_errors=calibration.readout_errors,
+        t1_seconds=calibration.t1_seconds, t2_seconds=calibration.t2_seconds,
+        gate_durations={"cx_0_1": 4.0e-7, "sx_0": 3.2e-8, "measure_0": 1.5e-6, "sx_1": float("nan")},
+    )
+    target = build_target(topology, cal)
+    assert target["cx"][(0, 1)].duration == pytest.approx(4.0e-7)
+    assert target["sx"][(0,)].duration == pytest.approx(3.2e-8)
+    assert target["measure"][(0,)].duration == pytest.approx(1.5e-6)
+    # NaN and absent both become None (the Target convention for unknown).
+    assert target["sx"][(1,)].duration is None
+    assert target["sx"][(2,)].duration is None
+
+
+def test_dt_is_set_on_the_target():
+    topo = Topology(backend_name="x", num_qubits=1, coupling_map=[], basis_gates=["sx"], dt=2.2e-10)
+    cal = CalibrationData("x", datetime(2026, 1, 1), {}, {0: 0.0}, {0: 1e-4}, {0: 1e-4})
+    assert build_target(topo, cal).dt == pytest.approx(2.2e-10)
+
+
+def test_control_flow_operations_are_registered_by_class():
+    from qiskit.circuit import IfElseOp, WhileLoopOp
+
+    topo = Topology(
+        backend_name="x", num_qubits=1, coupling_map=[], basis_gates=["sx"],
+        control_flow_operations=["if_else", "while_loop"],
+    )
+    cal = CalibrationData("x", datetime(2026, 1, 1), {}, {0: 0.0}, {0: 1e-4}, {0: 1e-4})
+    target = build_target(topo, cal)
+    assert {"if_else", "while_loop"} <= set(target.operation_names)
+    assert target.operation_from_name("if_else") is IfElseOp
+    assert target.operation_from_name("while_loop") is WhileLoopOp
+
+
+def test_unknown_control_flow_name_is_skipped_not_fatal():
+    topo = Topology(
+        backend_name="x", num_qubits=1, coupling_map=[], basis_gates=["sx"],
+        control_flow_operations=["if_else", "some_future_op"],
+    )
+    cal = CalibrationData("x", datetime(2026, 1, 1), {}, {0: 0.0}, {0: 1e-4}, {0: 1e-4})
+    names = set(build_target(topo, cal).operation_names)
+    assert "if_else" in names and "some_future_op" not in names
+
+
+def test_data_without_the_new_fields_still_builds(topology, calibration):
+    """Topology/CalibrationData from an older daemon (no dt, no control flow,
+    no durations) must keep working."""
+    target = build_target(topology, calibration)
+    assert target.dt is None
+    assert target["cx"][(0, 1)].duration is None
+    assert "if_else" not in target.operation_names

@@ -21,6 +21,10 @@ def _error(props) -> float | None:
     return props.error if props is not None else None
 
 
+def _duration(props) -> float | None:
+    return props.duration if props is not None else None
+
+
 def target_discrepancy(a: Target, b: Target) -> dict:
     """Compare per-(operation, qubits) error values of two Targets.
 
@@ -32,6 +36,7 @@ def target_discrepancy(a: Target, b: Target) -> dict:
     ops_a, ops_b = set(a.operation_names), set(b.operation_names)
     by_operation = {}
     compared = differs = one_sided = only_a = only_b = 0
+    duration_differs = 0
     abs_diffs: list[float] = []
 
     for name in sorted(ops_a & ops_b):
@@ -43,6 +48,9 @@ def target_discrepancy(a: Target, b: Target) -> dict:
         for qargs in set(pa) & set(pb):
             ea, eb = _error(pa[qargs]), _error(pb[qargs])
             op_compared += 1
+            da, db = _duration(pa[qargs]), _duration(pb[qargs])
+            if (da is None) != (db is None) or (da is not None and abs(da - db) > _EPS):
+                duration_differs += 1
             if ea is None and eb is None:
                 continue
             if ea is None or eb is None:
@@ -64,6 +72,7 @@ def target_discrepancy(a: Target, b: Target) -> dict:
         "pairs_compared": compared,
         "pairs_with_different_error": differs,
         "pairs_where_one_side_has_no_value": one_sided,
+        "pairs_with_different_duration": duration_differs,
         "pairs_only_in_first": only_a,
         "pairs_only_in_second": only_b,
         "max_abs_error_diff": max(abs_diffs) if abs_diffs else 0.0,

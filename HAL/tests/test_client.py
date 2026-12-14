@@ -198,6 +198,39 @@ def test_get_target_returns_a_real_target_from_daemon_data(client):
     assert "cx" in target.operation_names
 
 
+def test_new_topology_and_calibration_fields_round_trip(client):
+    topo = client.get_topology()
+    assert topo.dt == pytest.approx(2.2e-10)
+    assert topo.control_flow_operations == ["if_else"]
+    cal = client.get_calibration()
+    assert cal.gate_durations["cx_0_1"] == pytest.approx(4.0e-7)
+    assert math.isnan(cal.gate_durations["sx_0"])  # NaN survives the JSON round trip
+
+
+def test_get_target_carries_durations_dt_and_control_flow(client):
+    from qiskit.circuit import IfElseOp
+
+    target = client.get_target()
+    assert target.dt == pytest.approx(2.2e-10)
+    assert target["cx"][(0, 1)].duration == pytest.approx(4.0e-7)
+    assert target.operation_from_name("if_else") is IfElseOp
+
+
+def test_decoding_tolerates_a_daemon_without_the_new_fields():
+    from qos_hal.client import _calibration_from_dict, _topology_from_dict
+
+    topo = _topology_from_dict({
+        "backend_name": "old", "num_qubits": 1, "coupling_map": [], "basis_gates": ["sx"],
+        "simulator": False, "fully_connected": False,
+    })
+    assert topo.dt is None and topo.control_flow_operations == []
+    cal = _calibration_from_dict({
+        "backend_name": "old", "timestamp": "2026-01-01T00:00:00", "gate_errors": {},
+        "readout_errors": {"0": 0.0}, "t1_seconds": {"0": 1e-4}, "t2_seconds": {"0": 1e-4},
+    })
+    assert cal.gate_durations == {}
+
+
 def test_get_target_is_never_cached_across_calls(client, running_server):
     """Per design decision: always fetch fresh (matches IBM's own
     guidance to pull calibration close to submission time), never cache
