@@ -1,0 +1,71 @@
+{
+  "A read: request lost": {
+    "trials": 50,
+    "succeeded": 50,
+    "median_ms": 0.31,
+    "daemon_executions_per_call": null
+  },
+  "B read: reply lost": {
+    "trials": 50,
+    "succeeded": 50,
+    "median_ms": 0.37,
+    "daemon_executions_per_call": null
+  },
+  "C session: reply lost": {
+    "trials": 50,
+    "succeeded": 50,
+    "median_ms": 0.37,
+    "daemon_executions_per_call": 2.0
+  },
+  "D write: request lost": {
+    "trials": 50,
+    "error_raised": 50,
+    "error_has_guidance": 50,
+    "client_usable_next_call": 50,
+    "jobs_reaching_backend": 0,
+    "duplicate_submissions": 0
+  },
+  "E write: reply lost": {
+    "trials": 50,
+    "error_raised": 50,
+    "error_has_guidance": 50,
+    "client_usable_next_call": 50,
+    "jobs_reaching_backend": 50,
+    "duplicate_submissions": 0
+  },
+  "E' write: reply lost, naive retry-all": {
+    "trials": 50,
+    "error_raised": 0,
+    "error_has_guidance": 0,
+    "client_usable_next_call": 0,
+    "jobs_reaching_backend": 100,
+    "duplicate_submissions": 50
+  },
+  "F timeout (reply 1.0 s, read timeout 0.2 s)": {
+    "trials": 20,
+    "median_error_ms": 200.3,
+    "next_call_says_not_connected": 20,
+    "works_after_manual_connect": 20
+  },
+  "H malformed requests to the daemon": {
+    "payloads": 8,
+    "typed_error_replies": 7,
+    "daemon_still_serving": 8
+  },
+  "G daemon killed (SIGKILL) and restarted during polling": {
+    "no handling": {
+      "trials": 4,
+      "median_restart_s": 0.29,
+      "recovered": 0,
+      "median_recovery_s": null,
+      "median_failed_polls": 163.0
+    },
+    "caller reconnects on error": {
+      "trials": 4,
+      "median_restart_s": 0.32,
+      "recovered": 4,
+      "median_recovery_s": 0.03,
+      "median_failed_polls": 16.5
+    }
+  }
+}

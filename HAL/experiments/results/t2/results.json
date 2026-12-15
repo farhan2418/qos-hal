@@ -1,0 +1,71 @@
+{
+  "n": 300,
+  "num_qubits": 193,
+  "topology_bytes": 5267,
+  "calibration_bytes": 112586,
+  "rows": [
+    {
+      "operation": "list_available_backends (tiny payload)",
+      "direct_median_ms": 8.099999604382901e-05,
+      "daemon_median_ms": 0.01348100000342356,
+      "daemon_p95_ms": 0.020472000002769164,
+      "overhead_ms": 0.013400000007379731
+    },
+    {
+      "operation": "get_job_status",
+      "direct_median_ms": 0.00012400000315437865,
+      "daemon_median_ms": 0.016137499997626037,
+      "daemon_p95_ms": 0.02752199999633831,
+      "overhead_ms": 0.01601349999447166
+    },
+    {
+      "operation": "get_result",
+      "direct_median_ms": 0.0005640000040330051,
+      "daemon_median_ms": 0.01621549999697436,
+      "daemon_p95_ms": 0.025483000001713663,
+      "overhead_ms": 0.015651499992941353
+    },
+    {
+      "operation": "submit_job (3020 B QPY, 20 qubits)",
+      "direct_median_ms": 0.00015199999836568168,
+      "daemon_median_ms": 0.1468875000014691,
+      "daemon_p95_ms": 0.2264780000018618,
+      "overhead_ms": 0.14673550000310343
+    },
+    {
+      "operation": "get_topology (5267 B, 193 qubits), no cache",
+      "direct_median_ms": 0.11130149999871719,
+      "daemon_median_ms": 0.9458640000019614,
+      "daemon_p95_ms": 1.0736889999947152,
+      "overhead_ms": 0.8345625000032442
+    },
+    {
+      "operation": "get_calibration (112586 B), no cache",
+      "direct_median_ms": 3.7049329999945257,
+      "daemon_median_ms": 8.479306499992845,
+      "daemon_p95_ms": 15.324884000008865,
+      "overhead_ms": 4.774373499998319
+    },
+    {
+      "operation": "get_topology, daemon cache hit",
+      "direct_median_ms": 0.12295500000192305,
+      "daemon_median_ms": 0.7864439999991646,
+      "daemon_p95_ms": 0.8423740000012003,
+      "overhead_ms": 0.6634889999972415
+    },
+    {
+      "operation": "get_calibration, daemon cache hit",
+      "direct_median_ms": 3.5909050000029197,
+      "daemon_median_ms": 4.6493249999954855,
+      "daemon_p95_ms": 4.972619999989547,
+      "overhead_ms": 1.0584199999925659
+    },
+    {
+      "operation": "get_target (2 RPCs + build_target), no cache",
+      "direct_median_ms": 6.016526999999883,
+      "daemon_median_ms": 11.838094999994553,
+      "daemon_p95_ms": 16.81589600001132,
+      "overhead_ms": 5.82156799999467
+    }
+  ]
+}
