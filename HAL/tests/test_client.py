@@ -333,7 +333,7 @@ def test_daemon_truly_gone_raises_client_error_after_retry_fails(running_server)
     an error. What must still raise is the daemon being genuinely
     unreachable, so the reconnect attempt itself also fails."""
     sock_path, _ = running_server
-    c = QosHalClient(sock_path)
+    c = QosHalClient(sock_path, reconnect_timeout=0.2)
     c.connect()
     c._sock.close()
     os.remove(sock_path)  # the daemon (and its socket file) is gone now,
@@ -446,3 +446,60 @@ def test_read_tier_retry_failing_twice_raises_client_error(client, monkeypatch):
     monkeypatch.setattr(client, "connect", poison_connect)
     with pytest.raises(QosHalClientError, match="retried once, still failed"):
         client.list_available_backends()
+
+
+# ---- Lazy reconnect with bounded backoff ----------------------------------
+
+def test_lost_connection_is_re_established_by_the_next_call(client):
+    """State after a timeout teardown: socket gone, caller never closed it.
+    The next call must reconnect on its own instead of saying 'not connected'."""
+    client._teardown_socket()
+    assert client._sock is None
+    assert client.list_available_backends() == ["fake_a", "fake_b"]
+
+
+def test_explicit_close_stays_closed(running_server):
+    sock_path, _ = running_server
+    c = QosHalClient(sock_path)
+    c.connect()
+    c.close()
+    with pytest.raises(QosHalClientError, match="not connected"):
+        c.list_available_backends()
+
+
+def test_reconnect_waits_for_a_daemon_that_is_restarting(running_server):
+    """The case one immediate retry cannot handle: the daemon is down when the
+    connection breaks and comes back a moment later."""
+    sock_path, _ = running_server
+    c = QosHalClient(sock_path, reconnect_timeout=5.0)
+    c.connect()
+    c._sock.close()
+    os.remove(sock_path)
+    restarted = DaemonServer(sock_path, make_dispatcher(FakeBackend()))
+    threading.Timer(0.4, lambda: threading.Thread(target=restarted.serve_forever, daemon=True).start()).start()
+    started = time.monotonic()
+    assert c.list_available_backends() == ["fake_a", "fake_b"]
+    assert 0.3 <= time.monotonic() - started < 4.0
+    restarted.stop()
+
+
+def test_reconnect_gives_up_after_the_configured_timeout(running_server):
+    sock_path, _ = running_server
+    c = QosHalClient(sock_path, reconnect_timeout=0.3)
+    c.connect()
+    c._sock.close()
+    os.remove(sock_path)
+    started = time.monotonic()
+    with pytest.raises(QosHalClientError, match="could not connect.*gave up after 0.3s"):
+        c.list_available_backends()
+    assert 0.3 <= time.monotonic() - started < 2.0
+
+
+def test_write_call_is_still_never_resent_after_a_lazy_reconnect(client, running_server):
+    """Lazy reconnect must not weaken the write rule: a connection lost during
+    submit_job raises, and the backend saw it at most once."""
+    _, backend = running_server
+    client._sock.close()
+    with pytest.raises(QosHalClientError, match="no job_id was returned"):
+        client.submit_job(make_test_circuit())
+    assert len(backend.submitted_circuits) == 0

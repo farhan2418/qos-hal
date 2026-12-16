@@ -103,7 +103,7 @@ class DaemonServer:
     def _handle_line(self, line: bytes) -> bytes:
         try:
             request = json.loads(line)
-        except json.JSONDecodeError as e:
+        except ValueError as e:  # JSONDecodeError and UnicodeDecodeError (invalid UTF-8) are both ValueErrors
             return self._encode_response({"ok": False, "error": {"type": "ProtocolError", "message": f"Invalid JSON: {e}"}})
 
         if not isinstance(request, dict) or "method" not in request:

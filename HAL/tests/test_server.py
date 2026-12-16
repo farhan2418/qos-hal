@@ -291,3 +291,21 @@ def test_unserializable_dispatch_result_becomes_error_not_dead_connection(tmp_pa
         client2.close()
     finally:
         server.stop()
+
+
+def test_invalid_utf8_request_gets_a_typed_error_and_the_connection_survives(running_server):
+    """Regression: a UnicodeDecodeError used to escape the handler, silently
+    killing the connection with no reply (only JSONDecodeError was caught)."""
+    import json as _json
+
+    sock_path, _ = running_server
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    s.connect(sock_path)
+    f = s.makefile("rb")
+    s.sendall(b"\xff\xfe\x00\n")
+    reply = _json.loads(f.readline())
+    assert reply["ok"] is False and reply["error"]["type"] == "ProtocolError"
+    s.sendall(_json.dumps({"method": "list_available_backends", "params": {}}).encode() + b"\n")
+    assert _json.loads(f.readline())["ok"] is True  # same connection still works
+    s.close()

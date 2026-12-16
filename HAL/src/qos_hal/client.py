@@ -90,6 +90,7 @@ import base64
 import io
 import json
 import socket
+import time
 from datetime import datetime
 from typing import Any
 
@@ -117,6 +118,10 @@ DEFAULT_TRANSPORT_TIMEOUT = 5.0
 DEFAULT_SESSION_TIMEOUT = 60.0
 DEFAULT_READ_TIMEOUT = 15.0
 DEFAULT_WRITE_TIMEOUT = 15.0
+# How long a call keeps trying to re-establish a lost connection (exponential
+# backoff, 50 ms up to 500 ms between attempts) before giving up. Covers a
+# daemon restart, which takes longer than one immediate retry.
+DEFAULT_RECONNECT_TIMEOUT = 10.0
 
 # Every dispatchable RPC method, classified into a timeout/retry tier.
 # Adding a new daemon method later means adding one line here — decide
@@ -274,6 +279,7 @@ class QosHalClient:
         session_timeout: float = DEFAULT_SESSION_TIMEOUT,
         read_timeout: float = DEFAULT_READ_TIMEOUT,
         write_timeout: float = DEFAULT_WRITE_TIMEOUT,
+        reconnect_timeout: float = DEFAULT_RECONNECT_TIMEOUT,
     ):
         self._socket_path = socket_path
         self._transport_timeout = transport_timeout
@@ -282,6 +288,11 @@ class QosHalClient:
             "read": read_timeout,
             "write": write_timeout,
         }
+        self._reconnect_timeout = reconnect_timeout
+        # True only between connect() and close(): a connection that was LOST
+        # (daemon restart, timeout teardown) is re-established lazily by the next
+        # call, but one the caller closed stays closed.
+        self._auto_reconnect = False
         self._sock: socket.socket | None = None
         self._buffer = b""
 
@@ -308,6 +319,7 @@ class QosHalClient:
             ) from e
         self._sock = sock
         self._buffer = b""
+        self._auto_reconnect = True
 
     def close(self) -> None:
         """Close the socket connection. Safe to call more than once.
@@ -316,7 +328,27 @@ class QosHalClient:
         connection-loss detected during a call, it never triggers any
         reconnect logic.
         """
+        self._auto_reconnect = False
         self._teardown_socket()
+
+    def _reconnect(self) -> None:
+        """connect() with bounded exponential backoff. Reconnecting sends
+        nothing, so it can never duplicate a request; whether to resend one is
+        decided per tier in _call."""
+        deadline = time.monotonic() + self._reconnect_timeout
+        delay = 0.05
+        while True:
+            try:
+                self.connect()
+                return
+            except QosHalClientError as e:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise QosHalClientError(
+                        f"{e} (gave up after {self._reconnect_timeout:g}s of reconnect attempts)"
+                    ) from e
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 0.5)
 
     def _teardown_socket(self) -> None:
         if self._sock is not None:
@@ -338,12 +370,15 @@ class QosHalClient:
         tier = _METHOD_TIERS.get(method, "read")  # unknown methods default to the safer (no-side-effect-assumed) tier
         request = {"method": method, "params": params}
 
+        if self._sock is None and self._auto_reconnect:
+            self._reconnect()  # the connection was lost earlier (restart, timeout teardown)
+
         try:
             return self._send_and_receive(request, tier)
         except _ConnectionLost:
             self._teardown_socket()
             if tier in _RETRY_TIERS:
-                self.connect()
+                self._reconnect()
                 try:
                     return self._send_and_receive(request, tier)
                 except _ConnectionLost as e2:
@@ -352,7 +387,10 @@ class QosHalClient:
                         f"(reconnected and retried once, still failed): {e2}"
                     ) from e2
             else:
-                self.connect()  # reconnect so the client is usable for the NEXT call
+                try:
+                    self.connect()  # best effort; otherwise the next call reconnects lazily
+                except QosHalClientError:
+                    pass
                 raise QosHalClientError(_write_tier_loss_message(method, params)) from None
 
     def _send_and_receive(self, request: dict, tier: str) -> Any:

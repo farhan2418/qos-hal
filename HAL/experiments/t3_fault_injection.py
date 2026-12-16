@@ -123,7 +123,7 @@ def run(n):
                      "duplicate_submissions": max(0, submitted - n)}
 
     # F: slow reply beyond the read timeout
-    t_err, not_conn, healed = [], 0, 0
+    t_err, not_conn, healed, lazily = [], 0, 0, 0
     for _ in range(min(n, 20)):
         c = trial(read_timeout=0.2); proxy.arm("delay_reply", 1.0); t = time.perf_counter()
         try:
@@ -131,17 +131,17 @@ def run(n):
         except QosHalClientError as e:
             t_err.append((time.perf_counter() - t) * 1e3)
         try:
-            c.get_topology()
+            c.get_topology(); lazily += 1
         except QosHalClientError as e:
             not_conn += "not connected" in str(e)
-        c.connect()
-        try:
-            c.get_topology(); healed += 1
-        except QosHalClientError:
-            pass
+            c.connect()
+            try:
+                c.get_topology(); healed += 1
+            except QosHalClientError:
+                pass
         c.close()
     res["F timeout (reply 1.0 s, read timeout 0.2 s)"] = {"trials": len(t_err), "median_error_ms": round(st.median(t_err), 1),
-        "next_call_says_not_connected": not_conn, "works_after_manual_connect": healed}
+        "next_call_succeeds_without_connect": lazily, "next_call_says_not_connected": not_conn, "works_after_manual_connect": healed}
 
     # H: malformed input straight to the daemon
     payloads = [b"not json\n", b"{}\n", b'{"method":"nope","params":{}}\n', b"\xff\xfe\x00\n", b'{"method":"get_topology","params":{"x":1}\n',
